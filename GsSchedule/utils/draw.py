@@ -153,18 +153,22 @@ async def draw_everyone_schedule(uids: list, group_id: str, name_map: dict = Non
         
     results.sort(key=lambda x: (x['type'], x['order']))
     
+    # 异步并发获取所有头像
     tasks = [fetch_avatar(res['user_id']) for res in results]
     avatars = await asyncio.gather(*tasks)
     
+    # ---- 画图准备 ----
     card_height = 110
     img_width = 800
     img_height = 250 + len(results) * card_height
     
+    # 主画布与透明叠加层（用于绘制半透明图形）
     img = Image.new("RGBA", (img_width, img_height), "#FFFFFF")
     overlay = Image.new("RGBA", (img_width, img_height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     draw_ov = ImageDraw.Draw(overlay)
     
+    # 加载自适应跨平台字体
     font_title = get_fallback_font(46)
     font_name = get_fallback_font(32)
     font_status = get_fallback_font(20)
@@ -174,11 +178,13 @@ async def draw_everyone_schedule(uids: list, group_id: str, name_map: dict = Non
     colors = ['#3949AB', '#B13333', '#DB6F2D', '#3949AB', '#379151', '#7F7F7F']
     theme_green = '#00897B'
     
+    # 1. 画角落装饰 (左上 & 右下)
     draw.rectangle([20, 20, 100, 45], fill=theme_green)
     draw.rectangle([20, 20, 45, 100], fill=theme_green)
     draw.rectangle([img_width-100, img_height-45, img_width-20, img_height-20], fill=theme_green)
     draw.rectangle([img_width-45, img_height-100, img_width-20, img_height-20], fill=theme_green)
     
+    # 2. 画标题及半透明下划线
     title_text = "“群友在上什么课?”"
     title_bbox = draw.textbbox((0, 0), title_text, font=font_title)
     title_w = title_bbox[2] - title_bbox[0]
@@ -187,22 +193,26 @@ async def draw_everyone_schedule(uids: list, group_id: str, name_map: dict = Non
     
     draw_ov.rectangle([title_x - 10, 110, title_x + title_w + 10, 125], fill=(0, 137, 123, 100))
     
+    # 3. 画群友列表
     current_y = 170
     for i, res in enumerate(results):
         color_hex = colors[res['type']]
         r, g, b = int(color_hex[1:3], 16), int(color_hex[3:5], 16), int(color_hex[5:7], 16)
         
+        # 绘制圆形头像
         img.paste(avatars[i], (80, current_y + 5), avatars[i])
         
+        # 绘制双箭头装饰 (>> 形)
         arr_y = current_y + 25
         draw_ov.polygon([(175, arr_y), (195, arr_y + 20), (175, arr_y + 40)], fill=(r, g, b, 80))
         draw_ov.polygon([(200, arr_y), (220, arr_y + 20), (200, arr_y + 40)], fill=(r, g, b, 140))
         
+        # 绘制昵称
         nick = res['nickname']
         nick_text = f"{nick[:12]}..." if len(nick) > 12 else f"{nick}"
         draw.text((240, current_y), nick_text, fill='#333333', font=font_name)
         
-        # --- 核心修复：状态框垂直居中 ---
+        # 绘制动态宽度的状态框 (垂直居中优化版)
         status_text = status_map[res['type']]
         status_bbox = draw.textbbox((0, 0), status_text, font=font_status)
         status_w = status_bbox[2] - status_bbox[0]
@@ -210,10 +220,10 @@ async def draw_everyone_schedule(uids: list, group_id: str, name_map: dict = Non
         box_x = 240
         box_y = current_y + 45
         box_w = status_w + 16
-        box_h = 28 # 色框高度
+        box_h = 28 
         draw.rectangle([box_x, box_y, box_x + box_w, box_y + box_h], fill=color_hex)
         
-        # 使用 anchor='mm' 将文字锚点设为正中心，坐标设为矩形的中心点
+        # 文字渲染在矩形中心点，使用 anchor='mm' 完美居中
         draw.text(
             (box_x + box_w / 2, box_y + box_h / 2), 
             status_text, 
@@ -222,27 +232,29 @@ async def draw_everyone_schedule(uids: list, group_id: str, name_map: dict = Non
             anchor='mm'
         )
         
-        # 绘制课程描述
+        # 绘制课程描述与时间
         desc_x = box_x + box_w + 12
         main_desc = res['mainDesc']
         if len(main_desc) > 20: main_desc = main_desc[:19] + "..."
         
-        # 相应调整右侧文字高度，使其视觉上与居中的色框对齐
         draw.text((desc_x, box_y + 2), main_desc, fill='#444444', font=font_main)
         draw.text((desc_x, box_y + 30), res['subDesc'], fill='#888888', font=font_sub)
         
         current_y += card_height
         
+    # 合并透明层
     final_img = Image.alpha_composite(img, overlay).convert("RGB")
-      
-    hint_text = "使用 sc帮助 指令查看帮助"
-    hint_bbox = draw_final.textbbox((0, 0), hint_text, font=font_sub)
-    draw_final.text(((img_width - (hint_bbox[2]-hint_bbox[0])) // 2, current_y + 20), hint_text, fill='gray', font=font_sub)
-
+    
+    # ---- 4. 底部说明 (顺序已修正，防止 draw_final 报错) ----
     draw_final = ImageDraw.Draw(final_img)
+    
     sign_text = f"GsSchedule - {now_dt.strftime('%Y/%m/%d %H:%M:%S')}"
     sign_bbox = draw_final.textbbox((0, 0), sign_text, font=font_sub)
-    draw_final.text(((img_width - (sign_bbox[2]-sign_bbox[0])) // 2, current_y + 40), sign_text, fill='gray', font=font_sub)
+    draw_final.text(((img_width - (sign_bbox[2]-sign_bbox[0])) // 2, current_y + 20), sign_text, fill='gray', font=font_sub)
+    
+    hint_text = "使用 sc帮助 指令查看帮助"
+    hint_bbox = draw_final.textbbox((0, 0), hint_text, font=font_sub)
+    draw_final.text(((img_width - (hint_bbox[2]-hint_bbox[0])) // 2, current_y + 40), hint_text, fill='gray', font=font_sub)
     
     buf = io.BytesIO()
     final_img.save(buf, format='PNG', quality=95)
