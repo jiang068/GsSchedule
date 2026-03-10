@@ -4,11 +4,10 @@ from gsuid_core.models import Event
 from datetime import datetime
 
 from ..utils.data import get_schedule_data, get_courses, get_group_users, set_nickname
-from ..utils.draw import draw_everyone_schedule
+from ..utils.draw import draw_everyone_schedule, draw_rank_list
 
 sv_schedule_group = SV('群组课表互动')
 
-# 被动抓取一次昵称（如果接口能提供）
 def _try_cache_nickname(ev: Event):
     if ev.sender and isinstance(ev.sender, dict):
         set_nickname(ev.user_id, ev.sender.get('nickname', ev.user_id))
@@ -19,7 +18,6 @@ async def everyone_schedule(bot: Bot, ev: Event):
     _try_cache_nickname(ev)
     if ev.user_type != 'group':
         return await bot.send('该功能仅限群聊使用哦～')
-    # await bot.send("正在生成群友课表，请稍候...")
     
     uids = get_group_users(ev.group_id)
     if not uids:
@@ -43,7 +41,7 @@ async def rank_schedule(bot: Bot, ev: Event):
         return await bot.send("本群还没有人导入或共享过课表哦…")
         
     type_arg = ev.text.strip()
-    r_type = 2 if type_arg == '2' else 0 
+    r_type = 2 if type_arg == '2' else (1 if type_arg == '1' else 0)
     names = {0: '本周', 1: '本学期', 2: '今日'}
     
     results = []
@@ -53,6 +51,7 @@ async def rank_schedule(bot: Bot, ev: Event):
         data = get_schedule_data(uid)
         if not data: continue
         
+        # 排行榜计算时长
         courses = get_courses(data, current_ts) if r_type in [0, 2] else data.get('courses', [])
         if courses is False: continue 
             
@@ -73,12 +72,18 @@ async def rank_schedule(bot: Bot, ev: Event):
         if total_seconds > 0:
             results.append({'uid': str(uid), 'nickname': data.get('nickname', str(uid)), 'total': total_seconds})
             
-    if not results: return await bot.send(f"{names[r_type]}本群没人有课哦…")
+    if not results: 
+        return await bot.send(f"{names[r_type]}本群没人有课哦…")
         
+    # 排序并取前10名
     results.sort(key=lambda x: x['total'], reverse=True)
+    results = results[:10]
     
-    reply = f"群 {names[r_type]}课程时长榜"
-    for i, res in enumerate(results[:10]): 
-        hours = round(res['total'] / 3600, 1)
-        reply += f"\n#{i+1} {hours}小时 ({res['nickname']})"
-    await bot.send(reply)
+    title_text = f"群 {names[r_type]}课程时长榜"
+    
+    # 调用图片渲染引擎
+    img_bytes = await draw_rank_list(results, title_text)
+    if img_bytes:
+        await bot.send(img_bytes)
+    else:
+        await bot.send("排行图片生成失败。")
