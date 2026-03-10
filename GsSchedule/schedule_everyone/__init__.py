@@ -3,7 +3,7 @@ from gsuid_core.bot import Bot
 from gsuid_core.models import Event
 from datetime import datetime
 
-from ..utils.data import get_schedule_data, get_courses, get_group_users, set_nickname
+from ..utils.data import get_schedule_data, get_courses, get_group_users, set_nickname, get_week
 from ..utils.draw import draw_everyone_schedule, draw_rank_list
 
 sv_schedule_group = SV('群组课表互动')
@@ -41,6 +41,7 @@ async def rank_schedule(bot: Bot, ev: Event):
         return await bot.send("本群还没有人导入或共享过课表哦…")
         
     type_arg = ev.text.strip()
+    # r_type: 0本周, 1学期, 2今日
     r_type = 2 if type_arg == '2' else (1 if type_arg == '1' else 0)
     names = {0: '本周', 1: '本学期', 2: '今日'}
     
@@ -51,29 +52,51 @@ async def rank_schedule(bot: Bot, ev: Event):
         data = get_schedule_data(uid)
         if not data: continue
         
-        # 排行榜计算时长
-        courses = get_courses(data, current_ts) if r_type in [0, 2] else data.get('courses', [])
-        if courses is False: continue 
-            
+        all_courses = data.get('courses', [])
+        semester_start = data.get('semesterStart', 0)
+        curr_week = get_week(semester_start, current_ts)
+        
+        # 如果学期还没开始或已结束（针对非学期榜），跳过
+        if r_type != 1 and curr_week <= 0:
+            continue
+
         total_seconds = 0
-        for c in courses:
-            start_dt = datetime.strptime(c['startTime'], '%H:%M')
-            end_dt = datetime.strptime(c['endTime'], '%H:%M')
-            duration = (end_dt - start_dt).total_seconds()
-            
-            if r_type == 1:
+        
+        # --- 核心计算逻辑修正 ---
+        if r_type == 2:
+            # 今日排行：直接使用 get_courses 获取今天的课
+            courses = get_courses(data, current_ts)
+            if isinstance(courses, list):
+                for c in courses:
+                    start_dt = datetime.strptime(c['startTime'], '%H:%M')
+                    end_dt = datetime.strptime(c['endTime'], '%H:%M')
+                    total_seconds += (end_dt - start_dt).total_seconds()
+                    
+        elif r_type == 0:
+            # 本周排行：遍历所有课程，只要包含当前周，就累加
+            for c in all_courses:
+                if curr_week in c.get('weeks', []):
+                    start_dt = datetime.strptime(c['startTime'], '%H:%M')
+                    end_dt = datetime.strptime(c['endTime'], '%H:%M')
+                    total_seconds += (end_dt - start_dt).total_seconds()
+                    
+        elif r_type == 1:
+            # 学期排行：遍历所有课程，时长 * 上课周数
+            for c in all_courses:
+                start_dt = datetime.strptime(c['startTime'], '%H:%M')
+                end_dt = datetime.strptime(c['endTime'], '%H:%M')
+                duration = (end_dt - start_dt).total_seconds()
                 total_seconds += duration * len(c.get('weeks', []))
-            elif r_type == 0:
-                total_seconds += duration
-            elif r_type == 2:
-                if c['day'] == str(datetime.now().weekday() + 1):
-                    total_seconds += duration
 
         if total_seconds > 0:
-            results.append({'uid': str(uid), 'nickname': data.get('nickname', str(uid)), 'total': total_seconds})
+            results.append({
+                'uid': str(uid), 
+                'nickname': data.get('nickname', str(uid)), 
+                'total': total_seconds
+            })
             
     if not results: 
-        return await bot.send(f"{names[r_type]}本群没人有课哦…")
+        return await bot.send(f"{names[r_type]}本群没人上课，大家都好闲呀～")
         
     # 排序并取前10名
     results.sort(key=lambda x: x['total'], reverse=True)
